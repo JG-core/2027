@@ -1,0 +1,948 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>happy new year~ 2027</title>
+<link href="https://fonts.googleapis.com/css2?family=Gowun+Dodum&family=Quicksand:wght@500;600&display=swap" rel="stylesheet">
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%;height:100dvh;overflow:hidden;background:#132033;color:#f5ebd6;
+    font-family:'Quicksand','Gowun Dodum',sans-serif;font-weight:400;text-align:center;-webkit-font-smoothing:antialiased}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+  main{position:relative;z-index:2;height:100%;display:flex;flex-direction:column;align-items:center;
+    padding:clamp(38px,9vh,88px) 20px clamp(20px,4vh,36px);pointer-events:none}
+  .year{display:flex;justify-content:center;align-items:baseline;font-weight:600;
+    font-size:clamp(56px,min(17.5vw,13.5vh),128px);letter-spacing:.05em;line-height:1.15;
+    color:#f7ecd2;text-shadow:0 2px 20px rgba(12,24,42,.42);
+    transition:transform .5s cubic-bezier(.22,1.55,.36,1)}
+  body.pop .year{transform:scale(1.08);text-shadow:0 0 28px rgba(255,224,152,.55),0 2px 18px rgba(12,24,42,.45)}
+  .roll{height:1.15em;overflow:hidden;display:inline-block}
+  .roll-inner{display:block;transition:transform 1.8s cubic-bezier(.32,.08,.18,1)}
+  .roll-inner span{display:block;height:1.15em}
+  body.new .roll-inner{transform:translateY(-1.15em)}
+  .msg{margin-top:14px;white-space:pre-line;line-height:1.6;letter-spacing:.03em;
+    font-size:clamp(17px,4.6vw,23px);color:rgba(247,236,210,.94);
+    text-shadow:0 2px 14px rgba(12,24,42,.62);
+    transition:opacity .75s ease,transform .7s cubic-bezier(.22,1.45,.36,1)}
+  .msg.fade{opacity:0;transform:translateY(10px) scale(.92)}
+  .msg.big{font-size:clamp(26px,7vw,40px);font-weight:600;line-height:1.48;
+    text-shadow:0 0 22px rgba(255,224,156,.42),0 2px 14px rgba(12,24,42,.72)}
+  .spacer{flex:1}
+  .hint{pointer-events:auto;background:none;border:none;color:rgba(245,235,214,.55);
+    font:inherit;font-size:13px;letter-spacing:.12em;padding:8px 16px;cursor:pointer;
+    text-shadow:0 1px 8px rgba(10,20,34,.75);transition:color .35s ease}
+  .hint:hover,.hint:focus-visible{color:rgba(247,236,210,.95);outline:none}
+  @media (prefers-reduced-motion:reduce){.roll-inner,.msg,.year{transition:none}}
+</style>
+</head>
+<body>
+<canvas id="cv" aria-hidden="true"></canvas>
+<main>
+  <div class="year" aria-label="2026에서 2027로">
+    <span>20</span><span class="roll"><span class="roll-inner"><span>26</span><span>27</span></span></span>
+  </div>
+  <p id="msg" class="msg"></p>
+  <div class="spacer"></div>
+</main>
+
+<script>
+(() => {
+  let target = Date.now() + 15000;   // 15초 뒤에 새해 장면
+  const msg = document.getElementById('msg');
+  const cv = document.getElementById('cv');
+  const g = cv.getContext('2d');
+
+  let done = false;
+  let timers = [];
+  let glanceAt = 0;
+  let lastT = 0;
+
+  let W = 0, H = 0, HZ = 0, U = 1;
+  let sky, land, grainPattern;
+  let clouds = [], stars = [], glints = [], grass = [], flowers = [];
+  let fireflies = [], lanterns = [], pops = [], blooms = [];
+  let lighthousePos = [0, 0];
+  let lastLanternSpawn = 0;
+  let lastExtraBurst = 0;
+
+  // 네 다리 고양이 2마리 상태
+  let cats = [];
+
+  const R = (a, b) => a + Math.random() * (b - a);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const later = (fn, ms) => { const id = setTimeout(fn, ms); timers.push(id); return id; };
+  const clearTimers = () => { timers.forEach(clearTimeout); timers = []; };
+
+  function setMsg(text, soft = false, isBig = false){
+    if (!soft){
+      msg.classList.toggle('big', isBig);
+      msg.textContent = text;
+      return;
+    }
+    msg.classList.add('fade');
+    later(() => {
+      msg.classList.toggle('big', isBig);
+      msg.textContent = text;
+      msg.classList.remove('fade');
+    }, 200);
+  }
+
+  // 지브리 파스텔 골드 계열 화려한 이중 불꽃 ('펑! 펑! 펑!')
+  const BURST_PALETTES = [
+    ['#fff6da', '#ffd68a', '#ffb899'],
+    ['#fff2cc', '#ffc7b8', '#f6e1c6'],
+    ['#fff6da', '#bfe0ea', '#ffd996'],
+    ['#fff0cc', '#f4b6c2', '#ffe0a3']
+  ];
+
+  function firework(bx, by, scale = 1){
+    const pal = BURST_PALETTES[Math.floor(Math.random() * BURST_PALETTES.length)];
+    blooms.push({ x: bx, y: by, r: 8 * U, maxR: 155 * U * scale, life: 1 });
+
+    // 바깥 큰 링
+    const outer = Math.round(52 * scale);
+    for (let k = 0; k < outer; k++){
+      const a = (k / outer) * Math.PI * 2 + R(-0.06, 0.06);
+      const sp = R(2.6, 4.7) * U * scale;
+      pops.push({
+        x: bx, y: by, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        r: R(1.8, 3.2) * U, life: 1, decay: R(0.0085, 0.0135),
+        col: pal[k % pal.length], trail: true, twinkle: Math.random() < 0.35
+      });
+    }
+    // 안쪽 조밀한 링
+    const inner = Math.round(28 * scale);
+    for (let k = 0; k < inner; k++){
+      const a = (k / inner) * Math.PI * 2 + R(-0.08, 0.08);
+      const sp = R(1.1, 2.3) * U * scale;
+      pops.push({
+        x: bx, y: by, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        r: R(1.3, 2.4) * U, life: 1, decay: R(0.01, 0.016),
+        col: '#fff7de', trail: false, twinkle: true
+      });
+    }
+    // 중앙 반짝임
+    for (let k = 0; k < 14; k++){
+      const a = R(0, Math.PI * 2), sp = R(0.3, 1.0) * U * scale;
+      pops.push({
+        x: bx, y: by, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        r: R(1.0, 2.0) * U, life: 0.9, decay: R(0.016, 0.025),
+        col: '#ffe5a8', trail: false, twinkle: true
+      });
+    }
+  }
+
+  function spawnLantern(initialDelay = 0){
+    lanterns.push({
+      x: R(W * 0.14, W * 0.86),
+      y: H * R(0.66, 0.84) + initialDelay * 45,
+      vy: R(10, 18) * U,
+      sway: R(0, 6.28), swayAmp: R(6, 15) * U, swayFreq: R(0.35, 0.65),
+      s: R(0.62, 1.1) * U, alpha: 0, maxA: R(0.75, 0.95), life: 0
+    });
+  }
+
+  function celebrate(){
+    if (done) return;
+    done = true;
+    lastExtraBurst = performance.now();
+    document.body.classList.add('new');
+    msg.classList.add('fade');
+
+    // 26→27 굴러가기 시작할 때부터 파바바방! 폭죽 릴레이
+    firework(W * 0.22, H * 0.30, 0.92);
+    firework(W * 0.78, H * 0.28, 0.95);
+    later(() => { firework(W * 0.42, H * 0.23, 1.02); firework(W * 0.64, H * 0.32, 0.88); }, 230);
+    later(() => { firework(W * 0.16, H * 0.24, 0.86); firework(W * 0.54, H * 0.20, 1.05); }, 490);
+    later(() => { firework(W * 0.33, H * 0.31, 0.94); firework(W * 0.82, H * 0.23, 0.90); }, 780);
+    later(() => { firework(W * 0.26, H * 0.21, 0.98); firework(W * 0.72, H * 0.29, 0.96); }, 1100);
+
+    // 27 딱 멈출 때 제일 크게 3발 동시 피날레!
+    later(() => {
+      document.body.classList.add('pop');
+      later(() => document.body.classList.remove('pop'), 560);
+      firework(W * 0.50, H * 0.21, 1.38);
+      firework(W * 0.24, H * 0.28, 1.06);
+      firework(W * 0.76, H * 0.26, 1.08);
+    }, 1550);
+
+    // 파바방 여운 뒤 큰 문구 등장!
+    later(() => {
+      setMsg('happy new year~\n새해 복 많이 받아요', true, true);
+      lanterns = [];
+      for (let i = 0; i < 6; i++) spawnLantern(i * 0.7);
+      for (let i = 0; i < 8; i++) fireflies.push(makeFirefly(true));
+    }, 2050);
+  }
+
+  function tick(){
+    if (done) return;
+    const s = Math.ceil((target - new Date()) / 1000);
+    if (s <= 0) return celebrate();
+    const d = Math.floor(s / 86400);
+    const h = Math.floor(s / 3600) % 24;
+    const m = Math.floor(s / 60) % 60;
+    const sec = s % 60;
+    msg.classList.remove('big', 'fade');
+    msg.textContent = `새해까지 ${d ? d + '일 ' : ''}${h}시간 ${m}분 ${sec}초`;
+  }
+
+  /* ---------- 유틸 & 질감 ---------- */
+  function layer(w, h){
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.ceil(w));
+    c.height = Math.max(1, Math.ceil(h));
+    return [c, c.getContext('2d')];
+  }
+  function grad(c, y0, y1, stops){
+    const gr = c.createLinearGradient(0, y0, 0, y1);
+    stops.forEach((s, i) => gr.addColorStop(i / (stops.length - 1), s));
+    return gr;
+  }
+  function dot(c, x, y, r, col){
+    c.fillStyle = col;
+    c.beginPath();
+    c.arc(x, y, r, 0, Math.PI * 2);
+    c.fill();
+  }
+  function shape(c, col, pts){
+    c.fillStyle = col;
+    c.beginPath();
+    c.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++){
+      const p = pts[i];
+      if (p.length === 4) c.quadraticCurveTo(p[0], p[1], p[2], p[3]);
+      else c.lineTo(p[0], p[1]);
+    }
+    c.closePath();
+    c.fill();
+  }
+  function makeGrainPattern(){
+    const [tc, tx] = layer(128, 128);
+    const img = tx.createImageData(128, 128);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4){
+      const bright = Math.random() > 0.5 ? 255 : 18;
+      d[i] = bright; d[i+1] = bright - 4; d[i+2] = bright - 10;
+      d[i+3] = Math.floor(Math.random() * 14);
+    }
+    tx.putImageData(img, 0, 0);
+    return tc;
+  }
+  function makeCloud(w){
+    const h = w * 0.68;
+    const [c, x] = layer(w, h);
+    const base = h * 0.85;
+    const clusters = [
+      [.16,.76,.11],[.29,.65,.14],[.44,.47,.18],[.58,.36,.16],
+      [.71,.53,.16],[.84,.72,.11],[.46,.71,.17],[.63,.72,.16]
+    ];
+    const puffs = [];
+    clusters.forEach(([px, py, pr]) => {
+      puffs.push([px * w, py * h, pr * w]);
+      for (let k = 0; k < 14; k++){
+        const a = R(Math.PI * 0.95, Math.PI * 2.08);
+        puffs.push([px * w + Math.cos(a) * pr * w * 0.82, py * h + Math.sin(a) * pr * w * 0.78, pr * w * R(0.16, 0.34)]);
+      }
+    });
+    puffs.forEach(p => dot(x, p[0], p[1], p[2], '#5f7393'));
+    x.globalCompositeOperation = 'source-atop';
+    [['#7f90ac',0.08,0.92],['#b5b7c6',0.17,0.72],['#e2cfc0',0.25,0.52],['#f5e6cf',0.34,0.30]].forEach(([col,off,sc]) => {
+      puffs.forEach(p => dot(x, p[0] + p[2]*off*0.8, p[1] - p[2]*off*1.15, p[2]*sc, col));
+    });
+    x.fillStyle = grad(x, h * 0.52, base, ['rgba(58,76,104,0)', 'rgba(58,76,104,0.82)']);
+    x.fillRect(0, 0, w, h);
+    x.globalCompositeOperation = 'destination-out';
+    x.fillStyle = grad(x, base - h * 0.07, base + 1, ['rgba(0,0,0,0)', 'rgba(0,0,0,1)']);
+    x.fillRect(0, base - h * 0.07, w, h);
+    x.globalCompositeOperation = 'source-over';
+    return c;
+  }
+  function hillTop(v){
+    return H - (124 - 66 * Math.pow(v / W, 1.95) + 9 * Math.sin((v / W) * 4.4)) * U;
+  }
+  function makeFirefly(nearCats){
+    const cx = W * 0.35;
+    return {
+      ax: nearCats ? R(cx - 80 * U, cx + 80 * U) : R(W * 0.08, W * 0.78),
+      ay: nearCats ? R(hillTop(cx) - 85 * U, hillTop(cx) - 4 * U) : R(HZ + 10 * U, H - 18 * U),
+      rx: R(10, 34) * U, ry: R(6, 22) * U,
+      fx: R(0.25, 0.6), fy: R(0.35, 0.75), phase: R(0, 6.28), size: R(1.1, 2.3) * U
+    };
+  }
+
+  /* ---------- 배경 페인팅 ---------- */
+  function paint(){
+    const r = Math.min(devicePixelRatio || 1, 2);
+    W = innerWidth; H = innerHeight;
+    cv.width = W * r; cv.height = H * r;
+    g.setTransform(r, 0, 0, r, 0, 0);
+
+    HZ = H * 0.63;
+    U = Math.min(W, H * 0.65) / 400;
+    if (!grainPattern) grainPattern = g.createPattern(makeGrainPattern(), 'repeat');
+
+    let sx;
+    [sky, sx] = layer(W, H);
+    sx.fillStyle = grad(sx, 0, HZ, ['#132033', '#233b52', '#496c82', '#89a8ad', '#d8c0a2']);
+    sx.fillRect(0, 0, W, HZ + 2);
+    for (let n = 0; n < 28; n++){
+      sx.fillStyle = n % 2 ? 'rgba(245,235,214,0.025)' : 'rgba(12,24,42,0.04)';
+      sx.beginPath();
+      sx.ellipse(R(0, W), R(0, HZ * 0.92), R(50, 180) * U, R(4, 14) * U, R(-0.04, 0.04), 0, Math.PI * 2);
+      sx.fill();
+    }
+
+    const mx = W * 0.80, my = H * 0.12;
+    const halo = sx.createRadialGradient(mx, my, 8 * U, mx, my, 120 * U);
+    halo.addColorStop(0, 'rgba(247,236,210,0.42)');
+    halo.addColorStop(0.35, 'rgba(232,216,184,0.16)');
+    halo.addColorStop(1, 'rgba(232,216,184,0)');
+    sx.fillStyle = halo; sx.fillRect(0, 0, W, HZ + 2);
+    dot(sx, mx, my, 25 * U, '#f7ecd0');
+    dot(sx, mx - 6 * U, my - 4 * U, 5.2 * U, 'rgba(214,196,158,0.55)');
+    dot(sx, mx + 7 * U, my + 7 * U, 6.6 * U, 'rgba(214,196,158,0.45)');
+    dot(sx, mx + 2 * U, my - 8 * U, 2.8 * U, 'rgba(214,196,158,0.4)');
+
+    clouds = [
+      { img: makeCloud(340 * U), x: W * 0.18, y: HZ * 0.96, v: 2.2 },
+      { img: makeCloud(230 * U), x: W * 0.92, y: HZ * 0.86, v: 3.1 }
+    ];
+    stars = Array.from({length: 52}, () => ({ x: R(0, W), y: R(0, HZ * 0.62), r: R(0.45, 1.45), a: R(0, 6.28), sp: R(0.5, 1.2) }));
+    glints = Array.from({length: 140}, () => ({ p: Math.random(), x: R(-1, 1), a: R(0, 6.28), moon: Math.random() < 0.62 }));
+
+    let lx;
+    [land, lx] = layer(W, H);
+    shape(lx, '#324d63', [
+      [W * 0.56, HZ + 1],
+      [W * 0.72, HZ - 42 * U, W * 0.84, HZ - 25 * U],
+      [W * 0.93, HZ - 31 * U, W + 2, HZ - 16 * U],
+      [W + 2, HZ + 2]
+    ]);
+    const px = W * 0.84, py = HZ - 25 * U;
+    lighthousePos = [px, py - 37 * U];
+    shape(lx, '#eadcc4', [[px-5*U,py+1],[px-3.3*U,py-32*U],[px+3.3*U,py-32*U],[px+5*U,py+1]]);
+    lx.fillStyle = '#c8bca6'; lx.fillRect(px-3.6*U, py-32*U, 7.2*U, 2.2*U);
+    lx.fillStyle = '#ffd980'; lx.fillRect(px-3*U, py-39*U, 6*U, 7*U);
+    shape(lx, '#9a4e48', [[px-6*U,py-39*U],[px,py-47*U],[px+6*U,py-39*U]]);
+
+    lx.beginPath();
+    lx.moveTo(-2, H + 2);
+    for (let v = -2; v <= W + 10; v += 8) lx.lineTo(v, hillTop(clamp(v, 0, W)));
+    lx.lineTo(W + 2, H + 2);
+    lx.closePath();
+    lx.fillStyle = grad(lx, H - 135 * U, H, ['#537860', '#2b514a', '#132a32']);
+    lx.fill();
+
+    lx.strokeStyle = 'rgba(202,216,174,0.34)';
+    lx.lineWidth = 2.1 * U;
+    lx.beginPath();
+    for (let v = 0; v <= W; v += 8){
+      const y = hillTop(v) + 0.8 * U;
+      v === 0 ? lx.moveTo(v, y) : lx.lineTo(v, y);
+    }
+    lx.stroke();
+
+    flowers = Array.from({length: 14}, () => {
+      const fx = R(W * 0.05, W * 0.92);
+      return { x: fx, y: R(hillTop(fx) + 12 * U, H - 12 * U), c: Math.random() < 0.7 ? '#f0e5c8' : '#d8b7b2' };
+    });
+    flowers.forEach(f => dot(lx, f.x, f.y, 1.5 * U, f.c));
+
+    grass = Array.from({length: 135}, (_, i) => {
+      const gx = R(0, W);
+      const ridge = i < 65;
+      return {
+        x: gx, y: ridge ? hillTop(gx) + R(1, 5) * U : R(hillTop(gx) + 6 * U, H + 6),
+        h: (ridge ? R(10, 26) : R(6, 15)) * U, lean: R(-3, 5) * U,
+        w: (ridge ? R(1.1, 2.0) : R(0.9, 1.6)) * U, phase: R(0, 6.28),
+        col: ['#759672', '#4f7a5e', '#325a4e', '#8aa379'][i % 4]
+      };
+    });
+
+    // 검은 고양이(누워서 기지개) + 회색 고양이(자유롭게 돌아다니다 치댐)
+    cats = [
+      { id: 'black', x: W * 0.31, dir: 1, fur: '#1f222c', furLight: '#2f3340', rim: '#ecdfc6', k: 1.06, phase: 0 },
+      { id: 'grey',  x: W * 0.50, dir: -1, fur: '#626670', furLight: '#818691', rim: '#f4ecdc', k: 0.96, phase: 2.0 }
+    ];
+    fireflies = Array.from({length: 9}, () => makeFirefly(false));
+  }
+
+  /* ---------- 검은 고양이: 발라당 누워서 네 발 다 하늘로 "이케이케" 기지개 켜는 자세! ---------- */
+  function drawLoungingBlackCat(c, t, beingNuzzled){
+    const y = hillTop(clamp(c.x, 12, W - 12)) + 12 * U;
+    const slope = Math.atan2(
+      hillTop(clamp(c.x + 12, 0, W)) - hillTop(clamp(c.x - 12, 0, W)),
+      24
+    );
+    g.save();
+    g.translate(c.x, y);
+    g.rotate(slope * 0.65);
+    g.scale(c.k * U, c.k * U);
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+
+    const breathe = Math.sin(t * 1.15) * 1.1;
+    const wiggle = Math.sin(t * (beingNuzzled ? 3.2 : 1.7)) * 3.0;
+    const stretch = Math.sin(t * 0.65) * 2.2;
+
+    // 1. 꼬리 (땅에서 느긋하게 곡선 그리며 살랑살랑)
+    const tailWag = Math.sin(t * (beingNuzzled ? 2.5 : 1.2)) * 6;
+    g.strokeStyle = c.fur;
+    g.lineWidth = 4.6;
+    g.beginPath();
+    g.moveTo(-25, -4);
+    g.bezierCurveTo(-39, -2, -46, -13 + tailWag * 0.4, -38 + tailWag, -22 + tailWag * 0.3);
+    g.stroke();
+    g.strokeStyle = c.rim;
+    g.globalAlpha = 0.45;
+    g.lineWidth = 1.2;
+    g.beginPath();
+    g.moveTo(-25, -5.5);
+    g.bezierCurveTo(-38, -3.5, -45, -14 + tailWag * 0.4, -37 + tailWag, -23 + tailWag * 0.3);
+    g.stroke();
+    g.globalAlpha = 1;
+
+    // 2. 먼 쪽 다리 2개 (하늘로 살짝 뻗어 '이케이케')
+    g.strokeStyle = c.fur;
+    g.lineWidth = 4.9;
+    // 뒷다리(먼 쪽)
+    g.beginPath();
+    g.moveTo(-16, -12 - breathe);
+    g.quadraticCurveTo(-24, -22 - stretch, -27 - wiggle * 0.5, -31 - stretch);
+    g.stroke();
+    // 앞다리(먼 쪽)
+    g.beginPath();
+    g.moveTo(11, -13 - breathe);
+    g.quadraticCurveTo(18, -24 - stretch, 22 + wiggle * 0.5, -34 - stretch);
+    g.stroke();
+
+    // 3. 발라당 누운 몸통 (등이 풀밭에 닿고 배가 위쪽!)
+    g.fillStyle = c.furLight;
+    g.beginPath();
+    g.moveTo(-25, -2);
+    g.bezierCurveTo(-25, -13 - breathe, -12, -19 - breathe * 1.1, 0, -18 - breathe * 1.1);
+    g.bezierCurveTo(12, -18 - breathe, 21, -12 - breathe, 20, -2);
+    g.quadraticCurveTo(0, 3, -25, -2);
+    g.closePath();
+    g.fill();
+
+    // 배 위 달빛 림라이트 (하늘을 향한 폭신한 배!)
+    g.strokeStyle = c.rim;
+    g.globalAlpha = 0.72;
+    g.lineWidth = 1.6;
+    g.beginPath();
+    g.moveTo(-22, -11 - breathe);
+    g.bezierCurveTo(-12, -18.5 - breathe * 1.1, 0, -18 - breathe * 1.1, 16, -12 - breathe);
+    g.stroke();
+    g.globalAlpha = 1;
+
+    // 4. 가까운 쪽 다리 2개 (네 발 다 하늘로 쭉쭉 귀엽게!)
+    g.strokeStyle = c.furLight;
+    g.lineWidth = 5.2;
+    // 뒷다리(가까운 쪽)
+    g.beginPath();
+    g.moveTo(-10, -13 - breathe);
+    g.quadraticCurveTo(-15, -24 - stretch, -13 + wiggle * 0.6, -34 - stretch);
+    g.stroke();
+    // 앞다리(가까운 쪽)
+    g.beginPath();
+    g.moveTo(6, -14 - breathe);
+    g.quadraticCurveTo(10, -25 - stretch, 10 - wiggle * 0.6, -36 - stretch);
+    g.stroke();
+
+    // 네 발끝 동글동글 달빛 하이라이트 (젤리 느낌!)
+    g.fillStyle = c.rim;
+    g.globalAlpha = 0.55;
+    dot(g, -27 - wiggle * 0.5, -31.5 - stretch, 1.8, c.rim);
+    dot(g, -13 + wiggle * 0.6, -34.5 - stretch, 1.9, c.rim);
+    dot(g, 10 - wiggle * 0.6, -36.5 - stretch, 1.9, c.rim);
+    dot(g, 22 + wiggle * 0.5, -34.5 - stretch, 1.8, c.rim);
+    g.globalAlpha = 1;
+
+    // 5. 뒤로 살짝 젖힌 편안한 머리 (배 까고 눈 감고 행복~)
+    g.save();
+    g.translate(22, -8 - breathe * 0.5);
+    g.rotate(beingNuzzled ? -0.18 : -0.32); // 하늘 쪽으로 살짝 기댄 편안한 각도
+    shape(g, c.fur, [[-6, -5], [-10, -17], [0, -8]]);
+    shape(g, c.furLight, [[2, -5], [6, -16], [10, -6]]);
+    g.fillStyle = c.furLight;
+    g.beginPath();
+    g.ellipse(0, 0, 10.2, 8.8, 0, 0, Math.PI * 2);
+    g.fill();
+    g.strokeStyle = c.rim;
+    g.globalAlpha = 0.78;
+    g.lineWidth = 1.4;
+    g.beginPath();
+    g.arc(0, 0, 9.8, -Math.PI * 0.78, Math.PI * 0.05);
+    g.stroke();
+    // 기분 좋아서 살짝 감은 눈
+    g.strokeStyle = 'rgba(247,236,210,0.68)';
+    g.lineWidth = 1.1;
+    g.beginPath();
+    g.arc(3, 0, 2.1, 0.25, Math.PI - 0.25);
+    g.stroke();
+    g.restore();
+    g.restore();
+  }
+
+  /* ---------- 나비 (지브리 밤바다에 어울리는 여린 상아빛 나비) ---------- */
+  function drawButterfly(x, y, t, alpha){
+    if (alpha <= 0.02) return;
+    g.save();
+    g.translate(x, y);
+    g.scale(U, U);
+    g.globalAlpha = alpha;
+    const flap = 0.25 + 0.75 * Math.abs(Math.sin(t * 14));
+    // 은은한 달빛 후광
+    const bg = g.createRadialGradient(0, 0, 1, 0, 0, 11);
+    bg.addColorStop(0, 'rgba(255,244,210,0.45)');
+    bg.addColorStop(1, 'rgba(255,244,210,0)');
+    g.fillStyle = bg;
+    g.beginPath(); g.arc(0, 0, 11, 0, Math.PI * 2); g.fill();
+    // 양 날개
+    g.fillStyle = '#f8ecd0';
+    g.beginPath();
+    g.ellipse(-3.2 * flap, -1.8, 4.6 * flap, 3.0, -0.35, 0, Math.PI * 2);
+    g.fill();
+    g.beginPath();
+    g.ellipse(3.2 * flap, -1.8, 4.6 * flap, 3.0, 0.35, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = '#e7d2a8';
+    g.beginPath();
+    g.ellipse(-2.2 * flap, 1.8, 2.8 * flap, 2.0, -0.2, 0, Math.PI * 2);
+    g.fill();
+    g.beginPath();
+    g.ellipse(2.2 * flap, 1.8, 2.8 * flap, 2.0, 0.2, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+  }
+
+  /* ---------- 회색 고양이: 나비 쫓아 점프했다가 착지해 검은 고양이에게 치대는 자세 ---------- */
+  function drawGreyCat(c, t, mode, jumpY = 0){
+    const y = hillTop(clamp(c.x, 12, W - 12)) + 10 * U - jumpY;
+    const slope = Math.atan2(
+      hillTop(clamp(c.x + 10, 0, W)) - hillTop(clamp(c.x - 10, 0, W)),
+      20
+    );
+    g.save();
+    g.translate(c.x, y);
+    const isJump = mode === 'jump';
+    g.rotate(isJump ? c.dir * -0.18 : slope * 0.65);
+    g.scale(c.dir * c.k * U, c.k * U);
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+
+    const isWalk = mode === 'walk';
+    const isNuzzle = mode === 'nuzzle';
+    const isScratch = mode === 'scratch';
+    const stride = isWalk ? Math.sin(t * 3.6 + c.phase) : 0;
+    const bounce = isWalk ? Math.abs(Math.sin(t * 3.6 + c.phase)) * 2.2 : (isJump ? 0 : Math.sin(t * 1.4 + c.phase) * 0.7);
+    const scratchSwipe = isScratch ? Math.sin(t * 8.2) : 0;
+
+    // 1. 꼬리
+    const tailWave = Math.sin(t * (isNuzzle ? 2.9 : (isScratch ? 3.4 : 1.7)) + c.phase) * (isNuzzle ? 9 : 6);
+    g.strokeStyle = c.fur;
+    g.lineWidth = 4.6;
+    g.beginPath();
+    if (isJump){
+      g.moveTo(-19, -18);
+      g.bezierCurveTo(-32, -16, -42, -20, -45, -28);
+    } else if (isScratch){
+      // 땅 긁을 때 꼬리 낮게 살짝 까딱까딱
+      g.moveTo(-19, -18);
+      g.bezierCurveTo(-30, -14, -38, -22 + tailWave * 0.4, -33 + tailWave, -33);
+    } else {
+      g.moveTo(-19, -19 - bounce);
+      g.bezierCurveTo(-29, -27 - bounce, -31 + tailWave * 0.5, -45 - bounce, -20 + tailWave, -50 - bounce);
+    }
+    g.stroke();
+    g.strokeStyle = c.rim;
+    g.globalAlpha = 0.48;
+    g.lineWidth = 1.2;
+    g.beginPath();
+    if (isJump){
+      g.moveTo(-19, -19.5);
+      g.bezierCurveTo(-32, -17.5, -41, -21.5, -44, -29.5);
+    } else if (isScratch){
+      g.moveTo(-19, -19.5);
+      g.bezierCurveTo(-30, -15.5, -37, -23 + tailWave * 0.4, -32 + tailWave, -34);
+    } else {
+      g.moveTo(-19, -20.5 - bounce);
+      g.bezierCurveTo(-28, -28 - bounce, -30 + tailWave * 0.5, -45 - bounce, -19 + tailWave, -50 - bounce);
+    }
+    g.stroke();
+    g.globalAlpha = 1;
+
+    // 2. 먼 쪽 다리 2개
+    g.strokeStyle = c.fur;
+    g.lineWidth = 5.1;
+    if (isJump){
+      g.beginPath(); g.moveTo(-14, -15); g.quadraticCurveTo(-26, -8, -32, -2); g.stroke();
+      g.beginPath(); g.moveTo(11, -15); g.quadraticCurveTo(22, -20, 30, -24); g.stroke();
+    } else {
+      const backFar = isWalk ? -stride * 7 : 0;
+      const frontFar = isWalk ? stride * 7 : (isNuzzle ? 3 : 0);
+      g.beginPath(); g.moveTo(-13, -16 - bounce); g.quadraticCurveTo(-15 + backFar * 0.6, -7, -14 + backFar, 0); g.stroke();
+      g.beginPath(); g.moveTo(11, -15 - bounce); g.quadraticCurveTo(12 + frontFar * 0.6, -7, 13 + frontFar, 0); g.stroke();
+    }
+
+    // 3. 몸통
+    g.fillStyle = c.furLight;
+    g.beginPath();
+    g.ellipse(-1, (isNuzzle ? -16 : (isScratch ? -17.5 : -19)) - bounce, isJump ? 21 : 19.5, isJump ? 9.5 : (isNuzzle ? 10 : 10.5), isNuzzle ? 0.18 : (isScratch ? 0.09 : 0), 0, Math.PI * 2);
+    g.fill();
+
+    g.strokeStyle = c.rim;
+    g.globalAlpha = 0.68;
+    g.lineWidth = 1.6;
+    g.beginPath();
+    g.ellipse(-1, (isNuzzle ? -16.5 : (isScratch ? -18 : -19.5)) - bounce, isJump ? 20 : 18.7, 9.5, isNuzzle ? 0.18 : (isScratch ? 0.09 : 0), Math.PI * 1.12, Math.PI * 1.88);
+    g.stroke();
+    g.globalAlpha = 1;
+
+    // 4. 가까운 쪽 다리 2개
+    g.strokeStyle = c.furLight;
+    g.lineWidth = 5.3;
+    if (isJump){
+      g.beginPath(); g.moveTo(-11, -15); g.quadraticCurveTo(-22, -5, -26, 2); g.stroke();
+      g.beginPath(); g.moveTo(13, -15); g.quadraticCurveTo(24, -22, 33, -27); g.stroke();
+    } else if (isScratch){
+      // 뒷다리는 버티고, 앞발 하나로 땅을 톡톡 긁기!
+      g.beginPath(); g.moveTo(-10, -16); g.quadraticCurveTo(-12, -7, -11, 0); g.stroke();
+      const pawX = 19 + scratchSwipe * 6.5;
+      const pawY = scratchSwipe > 0 ? -3.5 * scratchSwipe : 1.0;
+      g.beginPath(); g.moveTo(13, -14); g.quadraticCurveTo(17 + scratchSwipe * 2, -6, pawX, pawY); g.stroke();
+      // 긁을 때 작게 튀는 풀잎 부스러기
+      if (scratchSwipe < -0.2){
+        g.fillStyle = '#97b587';
+        g.globalAlpha = Math.min(0.8, -scratchSwipe);
+        dot(g, pawX - 5, -3 + scratchSwipe * 2, 1.3, '#97b587');
+        dot(g, pawX - 10, -5 + scratchSwipe * 3, 1.0, '#c8d6a8');
+        g.globalAlpha = 1;
+      }
+    } else {
+      const backNear = isWalk ? stride * 7 : 0;
+      const frontNear = isWalk ? -stride * 7 : (isNuzzle ? 5 : 0);
+      g.beginPath(); g.moveTo(-10, -16 - bounce); g.quadraticCurveTo(-12 + backNear * 0.6, -7, -11 + backNear, 0); g.stroke();
+      g.beginPath(); g.moveTo(13, -15 - bounce); g.quadraticCurveTo(14 + frontNear * 0.6, -7, 15 + frontNear, 0); g.stroke();
+    }
+
+    // 5. 머리 (땅 긁을 땐 발밑 응시, 점프할 땐 위쪽 나비, 치댈 땐 검냥이에게 부비부비!)
+    const nuzzleBob = isNuzzle ? Math.sin(t * 3.9) * 2.8 : 0;
+    const hx = isJump ? 19 : (isNuzzle ? 22 : (isScratch ? 18 : 17));
+    const hy = (isJump ? -31 : (isNuzzle ? -18 + nuzzleBob : (isScratch ? -24 + Math.sin(t * 4.1) * 1.1 : -29))) - bounce;
+    const headTilt = isJump ? -0.22 : (isNuzzle ? 0.48 + Math.sin(t * 3.2) * 0.1 : (isScratch ? 0.34 : Math.sin(t * 0.8 + c.phase) * 0.06));
+
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(headTilt);
+    const twitch = Math.max(0, Math.sin(t * 0.7 + c.phase * 2) - 0.93) * 2;
+    shape(g, c.fur, [[-6, -6], [-8, -19 - twitch], [1, -9]]);
+    shape(g, c.furLight, [[2, -6], [6, -18], [10, -7]]);
+    g.fillStyle = c.furLight;
+    g.beginPath(); g.ellipse(0, 0, 10.2, 9, 0, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = c.rim;
+    g.globalAlpha = 0.76;
+    g.lineWidth = 1.5;
+    g.beginPath(); g.arc(0, 0, 9.8, -Math.PI * 0.65, Math.PI * 0.08); g.stroke();
+    if (isNuzzle){
+      g.strokeStyle = 'rgba(247,236,210,0.7)';
+      g.lineWidth = 1.2;
+      g.beginPath(); g.arc(4, -1, 2.2, 0.2, Math.PI - 0.2); g.stroke();
+    }
+    g.restore();
+    g.restore();
+  }
+
+  /* ---------- 메인 루프 ---------- */
+  function updateCats(t){
+    const blackCat = cats[0];
+    const greyCat = cats[1];
+
+    // 검은 고양이는 언덕 위 제자리에서 발라당 누워 네 발 이케이케!
+    blackCat.x = W * 0.28;
+    const landSpotX = blackCat.x + 62 * U;   // 점프 착지 자리: 적당한 여유 거리!
+    const nuzzleSpotX = blackCat.x + 48 * U; // 살짝 다가와 치대는 자리
+    const startX = clamp(W * 0.64, blackCat.x + 120 * U, W * 0.80);
+
+    // 2027 되기까지 남은 시간(초)에 맞춘 연출:
+    // rem > 5.0      : 회색냥이 오른쪽에서 신나게 땅 긁기! (검냥이는 누워서 네 발 이케이케)
+    // 5.0 >= rem > 3.7 : 나비가 날아오며 회색냥이가 검냥이 쪽으로 깡충 점프!
+    // 3.7 >= rem > 0   : 검냥이랑 여유 거리(landSpotX) 두고 착지해서 조용히 바다·나비 구경
+    // done (27 폭죽 후): 검냥이 쪽으로 천천히 걸어와 슥 치댐!
+    const rem = Math.max(0, (target - Date.now()) / 1000);
+    const dt = Math.min(Math.max(t - lastT, 0), 0.05);
+    lastT = t;
+
+    let greyMode = 'scratch';
+    let jumpY = 0;
+    let beingNuzzled = false;
+
+    let bfX = 0, bfY = 0, bfAlpha = 0;
+
+    if (done){
+      const dx = nuzzleSpotX - greyCat.x;
+      if (Math.abs(dx) > 4 * U){
+        greyCat.x += Math.sign(dx) * Math.min(Math.abs(dx), 22 * U * dt); // 천천히 걸어오기
+        greyCat.dir = -1;
+        greyMode = 'walk';
+      } else {
+        greyCat.x = nuzzleSpotX;
+        greyCat.dir = -1;
+        greyMode = 'nuzzle';
+        beingNuzzled = true;
+      }
+      bfX = blackCat.x + 26 * U + Math.sin(t * 1.4) * 26 * U;
+      bfY = hillTop(blackCat.x) - 72 * U + Math.cos(t * 1.9) * 10 * U;
+      bfAlpha = 0.85;
+    } else if (rem > 5.0){
+      // 그 전엔 제자리에서 귀엽게 땅 긁기!
+      greyCat.dir = -1;
+      greyCat.x = startX;
+      greyMode = 'scratch';
+      // 7초 전부터 오른쪽에서 나비가 슬쩍 나타나 다가옴
+      if (rem < 7.2){
+        const p = (7.2 - rem) / 2.2;
+        bfX = lerp(startX + 42 * U, startX - 28 * U, p);
+        bfY = hillTop(clamp(bfX, 0, W)) - (42 + Math.sin(t * 5.2) * 9) * U;
+        bfAlpha = Math.min(1, p * 2.5);
+      }
+    } else if (rem > 3.7){
+      // 정확히 5초 전! 나비 쫓아 검냥이 쪽으로 깡충 점프!
+      const p = (5.0 - rem) / 1.3;
+      greyCat.dir = -1;
+      greyCat.x = lerp(startX, landSpotX, p);
+      jumpY = Math.sin(p * Math.PI) * 54 * U;
+      greyMode = 'jump';
+      bfX = lerp(startX - 28 * U, blackCat.x + 24 * U, p);
+      bfY = hillTop(clamp(bfX, 0, W)) - (54 + p * 34 + Math.sin(t * 6) * 5) * U;
+      bfAlpha = 0.95;
+    } else {
+      // 여유 거리 두고 착지해서 2027 기다리며 나비 구경
+      const p = (3.7 - rem) / 3.7;
+      greyCat.dir = -1;
+      greyCat.x = landSpotX;
+      greyMode = 'sit';
+      bfX = blackCat.x + 24 * U - p * 32 * U + Math.sin(t * 2.4) * 10 * U;
+      bfY = hillTop(blackCat.x) - (88 + p * 44) * U;
+      bfAlpha = Math.max(0.25, 0.95 - p * 0.65);
+    }
+
+    drawLoungingBlackCat(blackCat, t, beingNuzzled);
+    drawGreyCat(greyCat, t, greyMode, jumpY);
+    drawButterfly(bfX, bfY, t, bfAlpha);
+  }
+
+  function draw(ms){
+    const t = ms / 1000;
+
+    // 1. 하늘
+    g.drawImage(sky, 0, 0, W, H);
+
+    // 2. 별
+    for (const s of stars){
+      g.globalAlpha = 0.28 + 0.58 * Math.abs(Math.sin(t * s.sp + s.a));
+      dot(g, s.x, s.y, s.r, '#f7ecd0');
+    }
+    g.globalAlpha = 1;
+
+    // 3. 구름
+    for (const c of clouds){
+      const cw = c.img.width;
+      const cx = ((c.x + t * c.v) % (W + cw) + (W + cw)) % (W + cw) - cw / 2;
+      g.drawImage(c.img, cx - cw / 2, c.y - c.img.height * 0.84);
+    }
+
+    // 4. 등대 불빛 빔
+    const [bx, by] = lighthousePos;
+    const sweep = Math.sin(t * 0.42);
+    if (sweep > -0.35){
+      const beamAlpha = clamp((sweep + 0.35) * 0.22, 0, 0.19);
+      const beamLen = W * 0.46;
+      const angle = Math.PI + (sweep * 0.28 - 0.06);
+      const spread = 0.085;
+      const bg = g.createLinearGradient(bx, by, bx + Math.cos(angle) * beamLen, by + Math.sin(angle) * beamLen);
+      bg.addColorStop(0, `rgba(255,228,158,${beamAlpha * 1.6})`);
+      bg.addColorStop(0.55, `rgba(247,220,148,${beamAlpha * 0.55})`);
+      bg.addColorStop(1, 'rgba(247,220,148,0)');
+      g.fillStyle = bg;
+      g.beginPath();
+      g.moveTo(bx, by);
+      g.lineTo(bx + Math.cos(angle - spread) * beamLen, by + Math.sin(angle - spread) * beamLen);
+      g.lineTo(bx + Math.cos(angle + spread) * beamLen, by + Math.sin(angle + spread) * beamLen);
+      g.closePath();
+      g.fill();
+    }
+
+    // 5. 바다
+    g.fillStyle = grad(g, HZ, H, ['#7aa4a4', '#37657a', '#1e3e57', '#112236']);
+    g.fillRect(0, HZ, W, H - HZ);
+    g.lineCap = 'round';
+    for (let i = 1; i <= 8; i++){
+      const y = HZ + (H - HZ) * Math.pow(i / 9, 1.42);
+      g.strokeStyle = `rgba(216,232,226,${0.055 + i * 0.014})`;
+      g.lineWidth = 0.9 + i * 0.26;
+      g.beginPath();
+      for (let x = -8; x <= W + 8; x += 10){
+        const yy = y + Math.sin(x / (28 + i * 6) + t * (0.45 + i * 0.06) + i * 1.9) * i * 0.65;
+        x < 0 ? g.moveTo(x, yy) : g.lineTo(x, yy);
+      }
+      g.stroke();
+    }
+    for (const q of glints){
+      const y = HZ + q.p * q.p * (H - HZ) + 2;
+      const x = q.moon ? W * 0.80 + q.x * (8 + q.p * 86) * U : (q.x + 1) * 0.5 * W;
+      const k = Math.max(0, Math.sin(t * 1.4 + q.a));
+      g.fillStyle = `rgba(247,236,204,${k * (q.moon ? 0.72 : 0.26)})`;
+      g.fillRect(x, y, (3 + q.p * 14) * U * k, 1 + q.p * 1.7);
+    }
+
+    // 6. 돛단배
+    g.save();
+    g.translate(W * 0.58 + Math.sin(t * 0.13) * 32 * U, HZ + 34 * U + Math.sin(t * 1.1) * 1.6);
+    g.rotate(Math.sin(t * 0.85) * 0.032);
+    g.scale(U * 0.92, U * 0.92);
+    shape(g, '#eee0c4', [[1,-48],[27,-14,25,-6],[1,-6]]);
+    shape(g, '#d6b898', [[-3,-40],[-20,-17,-20,-7],[-3,-7]]);
+    shape(g, '#5a393c', [[-25,-4],[28,-4],[18,7],[-16,7]]);
+    g.restore();
+
+    // 7. 새
+    g.strokeStyle = 'rgba(245,235,214,0.72)';
+    g.lineWidth = 1.5 * U;
+    for (let i = 0; i < 3; i++){
+      const bx2 = (t * 11 + i * 44) % (W + 160) - 80;
+      const by2 = HZ - 62 * U + i * 11 * U + Math.sin(t * 0.9 + i) * 5 * U;
+      const f = Math.sin(t * 3.1 + i * 1.4) * 3.2 * U;
+      g.beginPath();
+      g.moveTo(bx2 - 8*U, by2 - f);
+      g.quadraticCurveTo(bx2 - 3.5*U, by2 - 4*U, bx2, by2);
+      g.quadraticCurveTo(bx2 + 3.5*U, by2 - 4*U, bx2 + 8*U, by2 - f);
+      g.stroke();
+    }
+
+    // 8. 26→27 시작부터 파바방! (+ 이후 풍성하게 이어지는 불꽃)
+    if (done && ms - lastExtraBurst > 2100){
+      firework(R(W * 0.16, W * 0.50), R(H * 0.15, H * 0.33), R(0.75, 1.02));
+      if (Math.random() < 0.75) firework(R(W * 0.50, W * 0.84), R(H * 0.14, H * 0.32), R(0.72, 0.98));
+      lastExtraBurst = ms;
+    }
+
+    blooms = blooms.filter(b => b.life > 0);
+    for (const b of blooms){
+      b.r = lerp(b.r, b.maxR, 0.09);
+      b.life -= 0.02;
+      const bg2 = g.createRadialGradient(b.x, b.y, 1, b.x, b.y, b.r);
+      bg2.addColorStop(0, `rgba(255,244,208,${Math.max(b.life,0) * 0.46})`);
+      bg2.addColorStop(0.5, `rgba(255,212,148,${Math.max(b.life,0) * 0.18})`);
+      bg2.addColorStop(1, 'rgba(255,212,148,0)');
+      g.fillStyle = bg2;
+      g.beginPath(); g.arc(b.x, b.y, b.r, 0, Math.PI * 2); g.fill();
+    }
+
+    pops = pops.filter(p => p.life > 0);
+    for (const p of pops){
+      const px0 = p.x, py0 = p.y;
+      p.x += p.vx; p.y += p.vy;
+      p.vx *= 0.968; p.vy = p.vy * 0.968 + 0.024 * U;
+      p.life -= p.decay;
+      const blink = p.twinkle ? (0.55 + 0.45 * Math.sin(t * 18 + p.x)) : 1;
+      const a = Math.max(p.life, 0) * blink;
+      if (p.trail){
+        g.globalAlpha = a * 0.45;
+        g.strokeStyle = p.col;
+        g.lineWidth = Math.max(1, p.r * 0.55);
+        g.beginPath(); g.moveTo(px0, py0); g.lineTo(p.x, p.y); g.stroke();
+      }
+      g.globalAlpha = a;
+      dot(g, p.x, p.y, p.r * (0.4 + 0.6 * Math.max(p.life, 0)), p.col);
+      if (p.y < HZ){
+        g.globalAlpha = a * 0.3;
+        g.fillStyle = p.col;
+        g.fillRect(p.x - 2.5 * U, HZ + (HZ - p.y) * 0.32, 5 * U, 1.4);
+      }
+    }
+    g.globalAlpha = 1;
+
+    // 9. 풍등
+    if (done && ms - lastLanternSpawn > 2900 && lanterns.length < 14){
+      spawnLantern();
+      lastLanternSpawn = ms;
+    }
+    lanterns = lanterns.filter(l => l.y > -40 * U);
+    for (const l of lanterns){
+      l.life += 0.016; l.y -= l.vy * 0.016;
+      const lx2 = l.x + Math.sin(t * l.swayFreq + l.sway) * l.swayAmp;
+      l.alpha = Math.min(l.maxA, l.life * 0.45);
+      const rad = 18 * l.s;
+      const lg = g.createRadialGradient(lx2, l.y, 1, lx2, l.y, rad);
+      lg.addColorStop(0, `rgba(255,222,148,${l.alpha * 0.9})`);
+      lg.addColorStop(0.45, `rgba(244,178,104,${l.alpha * 0.35})`);
+      lg.addColorStop(1, 'rgba(244,178,104,0)');
+      g.fillStyle = lg;
+      g.beginPath(); g.arc(lx2, l.y, rad, 0, Math.PI * 2); g.fill();
+      g.fillStyle = `rgba(255,232,175,${l.alpha})`;
+      g.beginPath(); g.roundRect(lx2 - 4*l.s, l.y - 5.2*l.s, 8*l.s, 10.4*l.s, 2.6*l.s); g.fill();
+      if (l.y < HZ){
+        g.fillStyle = `rgba(255,214,142,${l.alpha * 0.25})`;
+        g.fillRect(lx2 - 4*l.s, HZ + (HZ - l.y) * 0.28, 8*l.s, 1.5);
+      }
+    }
+
+    // 10. 섬 + 등대 + 언덕
+    g.drawImage(land, 0, 0, W, H);
+    const pulse = 0.55 + 0.35 * Math.sin(t * 0.42);
+    const lhGlow = g.createRadialGradient(bx, by, 1, bx, by, 22 * U);
+    lhGlow.addColorStop(0, `rgba(255,230,156,${0.65 * pulse})`);
+    lhGlow.addColorStop(1, 'rgba(255,230,156,0)');
+    g.fillStyle = lhGlow;
+    g.beginPath(); g.arc(bx, by, 22 * U, 0, Math.PI * 2); g.fill();
+
+    // 11. 네 다리 자유분방 고양이 2마리
+    updateCats(t);
+
+    // 12. 바람에 일렁이는 풀잎
+    g.lineCap = 'round';
+    for (const gr of grass){
+      const breeze = Math.sin(t * 1.25 + gr.x * 0.015 + gr.phase) * 4.5 * U;
+      g.strokeStyle = gr.col; g.lineWidth = gr.w;
+      g.beginPath();
+      g.moveTo(gr.x, gr.y);
+      g.quadraticCurveTo(gr.x + gr.lean * 0.5, gr.y - gr.h * 0.6, gr.x + gr.lean + breeze, gr.y - gr.h);
+      g.stroke();
+    }
+
+    // 13. 반딧불이
+    for (const f of fireflies){
+      const fx = f.ax + Math.sin(t * f.fx + f.phase) * f.rx;
+      const fy = f.ay + Math.cos(t * f.fy + f.phase) * f.ry;
+      const a = Math.max(0, Math.sin(t * 1.1 + f.phase * 1.7)) * 0.78;
+      if (a < 0.04) continue;
+      const fg = g.createRadialGradient(fx, fy, 0.5, fx, fy, f.size * 4.5);
+      fg.addColorStop(0, `rgba(255,240,180,${a})`);
+      fg.addColorStop(0.5, `rgba(235,210,126,${a * 0.25})`);
+      fg.addColorStop(1, 'rgba(235,210,126,0)');
+      g.fillStyle = fg;
+      g.beginPath(); g.arc(fx, fy, f.size * 4.5, 0, Math.PI * 2); g.fill();
+    }
+
+    // 14. 수채화지 종이 결
+    if (grainPattern){
+      g.save(); g.fillStyle = grainPattern; g.fillRect(0, 0, W, H); g.restore();
+    }
+  }
+
+  const still = matchMedia('(prefers-reduced-motion:reduce)').matches;
+  function loop(ms){ draw(ms); requestAnimationFrame(loop); }
+  paint();
+  addEventListener('resize', () => { paint(); if (still) draw(0); });
+  still ? draw(0) : requestAnimationFrame(loop);
+  tick();
+  setInterval(tick, 250);
+})();
+</script>
+</body>
+</html>
