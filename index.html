@@ -90,9 +90,9 @@
   let whiteBuf = null, oceanBuf = null;
   let ambientNodes = null, musicState = null;
   let celebrating = false;
-  let jumpChirped = false, nuzzled = false, nuzzleChimed = false;
+  let nuzzled = false, nuzzleChimed = false;
 
-  // 노이즈 버퍼(이음매 없이 루프). ocean = pink+brown 바다 소리, white = 폭죽용
+  // 노이즈 버퍼(이음매 없이 루프). ocean = pink+brown(저역 위주), white = 파도·폭죽용
   function makeNoiseBuffer(sec, kind){
     const X = Math.floor(AC.sampleRate * 0.3);
     const len = Math.floor(AC.sampleRate * sec);
@@ -149,28 +149,29 @@
     whiteBuf = makeNoiseBuffer(2.4, 'white');
   }
 
-  // 2) 밤바다 파도: 폰 스피커에서도 들리는 따뜻한 서핑 밴드(하이패스 180Hz, 로우패스 420↔1350Hz)
-  //    컷오프는 0.13Hz로 느긋하게 숨 쉬고, 게인은 0.18(±0.08)로 밀려왔다 빠지는 파도처럼
+  // 2) 밤바다 파도: 폰 스피커에서도 또렷한 화이트노이즈를 하이패스 220Hz + 로우패스 1015Hz(Q 0.45)로 거름
+  //    컷오프는 0.14Hz로 480↔1550Hz를, 스웰 게인은 0.55±0.35(0.20↔0.90)로 파도처럼 밀려왔다 빠진다
   function startAmbient(){
     if (!audioOn || ambientNodes) return;
     const t = AC.currentTime;
     const src = AC.createBufferSource();
-    src.buffer = oceanBuf; src.loop = true;
-    const hp = AC.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 180;
-    const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 880; lp.Q.value = 0.4;
-    const g = AC.createGain();
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(0.18, t + 2.0);
+    src.buffer = whiteBuf; src.loop = true;
+    const hp = AC.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 220;
+    const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1015; lp.Q.value = 0.45;
 
-    const lfo = AC.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = 0.13;
-    const lfoCut = AC.createGain();
-    lfoCut.gain.setValueAtTime(0.0001, t); lfoCut.gain.linearRampToValueAtTime(460, t + 2.4);
-    const lfoAmp = AC.createGain();
-    lfoAmp.gain.setValueAtTime(0.0001, t); lfoAmp.gain.linearRampToValueAtTime(0.08, t + 2.4);
+    // 페이드인(fade)과 파도 스웰(swell)을 분리 — iOS Safari에서 램프와 LFO 변조가 같은 게인에 겹치지 않게
+    const swell = AC.createGain(); swell.gain.value = 0.55;
+    const fade = AC.createGain();
+    fade.gain.setValueAtTime(0.0001, t);
+    fade.gain.linearRampToValueAtTime(0.28, t + 1.8);
+
+    const lfo = AC.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = 0.14;
+    const lfoCut = AC.createGain(); lfoCut.gain.value = 535;
+    const lfoAmp = AC.createGain(); lfoAmp.gain.value = 0.35;
     lfo.connect(lfoCut); lfoCut.connect(lp.frequency);
-    lfo.connect(lfoAmp); lfoAmp.connect(g.gain);
+    lfo.connect(lfoAmp); lfoAmp.connect(swell.gain);
 
-    src.connect(hp); hp.connect(lp); lp.connect(g); g.connect(master);
+    src.connect(hp); hp.connect(lp); lp.connect(swell); swell.connect(fade); fade.connect(master);
     src.start(t); lfo.start(t);
     ambientNodes = { src, lfo };
   }
@@ -277,40 +278,7 @@
     pump();
   }
 
-  // 5) 고양이 소리: 로봇 같은 합성 야옹 대신 귀엽고 자연스러운 두 가지 작은 소리
-  //    - 점프: 첼레스타/피치카토 느낌의 도톰한 두 번 튕김(E5→A5, A5→C6)이 살짝 미끄러지며 위로 톡! (~0.18s)
-  //    - 부비부비: 부드러운 하프/벨의 두 음 짤랑(G5 → C6), 1.2초 잔향
-  function softPluck(t, f0, f1, glide, peak, decay){
-    const g = AC.createGain();
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(peak, t + 0.012);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
-    const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 3600; lp.Q.value = 0.4;
-
-    const oS = AC.createOscillator(); oS.type = 'sine';
-    const oT = AC.createOscillator(); oT.type = 'triangle';
-    [oS, oT].forEach(o => {
-      o.frequency.setValueAtTime(f0, t);
-      o.frequency.exponentialRampToValueAtTime(f1, t + glide);
-    });
-    const gS = AC.createGain(); gS.gain.value = 0.66;
-    const gT = AC.createGain(); gT.gain.value = 0.34;
-    oS.connect(gS); gS.connect(g); oT.connect(gT); gT.connect(g);
-    g.connect(lp); lp.connect(master);
-
-    oS.start(t); oT.start(t);
-    oS.stop(t + decay + 0.06); oT.stop(t + decay + 0.06);
-  }
-
-  function playHopChirp(){
-    if (!audioOn) return;
-    try {
-      const t0 = AC.currentTime + 0.02;
-      softPluck(t0, 659.25, 880.0, 0.055, 0.12, 0.10);          // E5 → A5
-      softPluck(t0 + 0.068, 880.0, 1046.5, 0.06, 0.16, 0.115);  // A5 → C6
-    } catch (e) {}
-  }
-
+  // 5) 고양이 소리: 로봇 같은 합성 야옹 대신 부드러운 하프/벨의 두 음 짤랑(G5 → C6), 1.2초 잔향 (부비부비 때 한 번)
   function softBell(t, f, peak, decay){
     const g = AC.createGain();
     g.gain.setValueAtTime(0.0001, t);
@@ -340,15 +308,9 @@
     } catch (e) {}
   }
 
-  // 첫 터치/클릭에 오디오 잠금 해제 (iOS Safari · 카카오톡 인앱 대응)
-  function unlockAudio(){
-    if (audioOn || !AudioCtor) return;
-    if (!AC){
-      try { buildAudio(); } catch (e) { return; }
-    }
-    if (AC.state === 'suspended'){
-      try { const p = AC.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
-    }
+  // 오디오가 실제로 돌기 시작했을 때 한 번만: 사운드 ON, 힌트 숨김, 파도·음악·종소리 시작
+  function onAudioReady(){
+    if (audioOn || !AC) return;
     audioOn = true;
     if (hintEl) hintEl.classList.add('off');
     later(() => { if (hintEl) hintEl.hidden = true; }, 1500);
@@ -357,6 +319,32 @@
     if (nuzzled){
       if (!nuzzleChimed){ nuzzleChimed = true; playNuzzleChime(); }
     }
+  }
+
+  // 첫 터치/클릭에 오디오 잠금 해제 (iOS Safari · 카카오톡 인앱 대응)
+  function unlockAudio(){
+    if (audioOn || !AudioCtor) return;
+    if (!AC){
+      try { buildAudio(); } catch (e) { return; }
+    }
+    if (AC.state === 'suspended' || AC.state === 'interrupted'){
+      try { const p = AC.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+    }
+    onAudioReady();
+  }
+
+  // 로드 즉시 자동재생 시도: 브라우저가 허용하면 힌트 없이 바로 파도 소리 시작, 막혀 있으면 첫 터치 때 시작
+  function tryAutoStartAudio(){
+    if (!AudioCtor || audioOn) return;
+    if (!AC){
+      try { buildAudio(); } catch (e) { return; }
+    }
+    if (AC.state === 'running'){ onAudioReady(); return; }
+    try {
+      const p = AC.resume();
+      if (p && p.then) p.then(() => { if (AC && AC.state === 'running') onAudioReady(); }, () => {});
+    } catch (e) {}
+    if (AC.state === 'running') onAudioReady();
   }
 
   function setMsg(text, soft = false, isBig = false){
@@ -1018,11 +1006,7 @@
       bfAlpha = Math.max(0.25, 0.95 - p * 0.65);
     }
 
-    // 고양이 소리: 점프 순간 한 번 톡-톡 올라가는 작은 도약 소리, 부비부비 시작할 때 한 번 두 음 벨 소리
-    if (greyMode === 'jump' && !jumpChirped){
-      jumpChirped = true;
-      playHopChirp();
-    }
+    // 고양이 소리: 부비부비 시작할 때 한 번 두 음 벨 소리 (점프 소리는 없음)
     if (beingNuzzled && !nuzzled){
       nuzzled = true;
       if (audioOn){
@@ -1243,10 +1227,11 @@
   tick();
   setInterval(tick, 250);
 
-  // 첫 터치에 사운드 잠금 해제 (소리가 안 켜져도 카운트다운·애니메이션은 그대로 동작)
+  // 로드 즉시 자동재생 시도, 막혀 있으면 첫 터치에 사운드 잠금 해제 (소리가 안 켜져도 카운트다운·애니메이션은 그대로 동작)
   if (!AudioCtor){
     if (hintEl) hintEl.style.display = 'none';
   } else {
+    tryAutoStartAudio();
     addEventListener('pointerdown', unlockAudio, { passive: true });
     addEventListener('click', unlockAudio, { passive: true });
     addEventListener('touchend', unlockAudio, { passive: true });
