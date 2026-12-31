@@ -33,7 +33,12 @@
     font:inherit;font-size:13px;letter-spacing:.12em;padding:8px 16px;cursor:pointer;
     text-shadow:0 1px 8px rgba(10,20,34,.75);transition:color .35s ease}
   .hint:hover,.hint:focus-visible{color:rgba(247,236,210,.95);outline:none}
-  @media (prefers-reduced-motion:reduce){.roll-inner,.msg,.year{transition:none}}
+  .sound-hint{font-family:'Quicksand','Gowun Dodum',sans-serif;font-size:13px;letter-spacing:.08em;
+    color:rgba(245,235,214,.62);text-shadow:0 1px 8px rgba(10,20,34,.7);
+    pointer-events:none;user-select:none;-webkit-user-select:none;
+    transition:opacity 1.3s ease,transform 1.3s ease}
+  .sound-hint.off{opacity:0;transform:translateY(4px)}
+  @media (prefers-reduced-motion:reduce){.roll-inner,.msg,.year{transition:none}.sound-hint{transition:opacity .4s ease}}
 </style>
 </head>
 <body>
@@ -44,6 +49,7 @@
   </div>
   <p id="msg" class="msg"></p>
   <div class="spacer"></div>
+  <p id="soundHint" class="sound-hint">화면을 톡 눌러 소리 켜기</p>
 </main>
 
 <script>
@@ -75,6 +81,299 @@
   const later = (fn, ms) => { const id = setTimeout(fn, ms); timers.push(id); return id; };
   const clearTimers = () => { timers.forEach(clearTimeout); timers = []; };
 
+  /* ---------- 사운드: Web Audio API 순수 합성 (외부 오디오 파일 없음, 로딩 지연 0) ---------- */
+  const AudioCtor = window.AudioContext || window.webkitAudioContext;
+  const hintEl = document.getElementById('soundHint');
+  let AC = null;            // AudioContext (첫 터치 때 생성)
+  let audioOn = false;      // 첫 터치 전까지는 음소거
+  let master = null;
+  let whiteBuf = null, oceanBuf = null;
+  let ambientNodes = null, purrNodes = null, musicState = null;
+  let celebrating = false;
+  let jumpMeowed = false, nuzzled = false, nuzzleMeowed = false;
+
+  // 노이즈 버퍼(이음매 없이 루프). ocean = pink+brown 바다 소리, white = 폭죽용
+  function makeNoiseBuffer(sec, kind){
+    const X = Math.floor(AC.sampleRate * 0.3);
+    const len = Math.floor(AC.sampleRate * sec);
+    const tmp = new Float32Array(len + X);
+    let last = 0, b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+    for (let i = 0; i < len + X; i++){
+      const w = Math.random() * 2 - 1;
+      if (kind === 'ocean'){
+        // 폴 켈렛 pink 필터 + 부드러운 brown 블렌드 → 밤바다 파도
+        b0 = 0.99886 * b0 + w * 0.0555179;
+        b1 = 0.99332 * b1 + w * 0.0750759;
+        b2 = 0.96900 * b2 + w * 0.1538520;
+        b3 = 0.86650 * b3 + w * 0.3104856;
+        b4 = 0.55000 * b4 + w * 0.5329522;
+        b5 = -0.7616 * b5 - w * 0.0168980;
+        const pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11;
+        b6 = w * 0.115926;
+        last = (last + 0.02 * w) / 1.02;
+        tmp[i] = pink * 0.7 + last * 1.6;
+      } else {
+        tmp[i] = w * 0.9;
+      }
+    }
+    if (kind === 'ocean'){
+      let peak = 0.0001;
+      for (let i = 0; i < tmp.length; i++){ const a = Math.abs(tmp[i]); if (a > peak) peak = a; }
+      const k = 0.9 / peak;
+      for (let i = 0; i < tmp.length; i++) tmp[i] *= k;
+    }
+    const buf = AC.createBuffer(1, len, AC.sampleRate);
+    const d = buf.getChannelData(0);
+    // 앞구간을 '이어지는' 뒷구간과 교차페이드해 루프 이음매를 없앰
+    for (let i = 0; i < X; i++){
+      const k = i / X;
+      d[i] = tmp[i] * k + tmp[len + i] * (1 - k);
+    }
+    for (let i = X; i < len; i++) d[i] = tmp[i];
+    return buf;
+  }
+
+  function buildAudio(){
+    AC = new AudioCtor();
+    master = AC.createGain();
+    master.gain.value = 0.75;                     // 겹쳐 터져도 넘치지 않게 여유
+    const comp = AC.createDynamicsCompressor();   // 가벼운 마스터 컴프레서
+    comp.threshold.value = -18;
+    comp.knee.value = 20;
+    comp.ratio.value = 5;
+    comp.attack.value = 0.004;
+    comp.release.value = 0.24;
+    master.connect(comp);
+    comp.connect(AC.destination);
+    oceanBuf = makeNoiseBuffer(5.2, 'ocean');
+    whiteBuf = makeNoiseBuffer(2.4, 'white');
+  }
+
+  // 2) 밤바다 파도: 로우패스 노이즈 + 0.12Hz로 숨 쉬는 컷오프, 아주 여린 게인 ~0.045
+  function startAmbient(){
+    if (!audioOn || ambientNodes) return;
+    const t = AC.currentTime;
+    const src = AC.createBufferSource();
+    src.buffer = oceanBuf; src.loop = true;
+    const hp = AC.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 55;
+    const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 360; lp.Q.value = 0.4;
+    const g = AC.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.042, t + 3.2);
+
+    const lfo = AC.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = 0.12;
+    const lfoCut = AC.createGain();
+    lfoCut.gain.setValueAtTime(0.0001, t); lfoCut.gain.linearRampToValueAtTime(235, t + 4);
+    const lfoAmp = AC.createGain();
+    lfoAmp.gain.setValueAtTime(0.0001, t); lfoAmp.gain.linearRampToValueAtTime(0.014, t + 4);
+    lfo.connect(lfoCut); lfoCut.connect(lp.frequency);
+    lfo.connect(lfoAmp); lfoAmp.connect(g.gain);
+
+    src.connect(hp); hp.connect(lp); lp.connect(g); g.connect(master);
+    src.start(t); lfo.start(t);
+    ambientNodes = { src, lfo };
+  }
+
+  // 3) 폭죽: 둥근 저음 '쿵'(사인 130→42Hz) + 따뜻한 로우패스 노이즈 버스트 + 여린 고음 반짝임 크래클
+  function playFirework(scale = 1){
+    if (!audioOn) return;
+    try {
+      const t0 = AC.currentTime + 0.004;
+      const big = clamp(0.5 + scale * 0.5, 0.55, 1.2);
+
+      // 저음 쿵
+      const osc = AC.createOscillator(); osc.type = 'sine';
+      const f0 = 120 + Math.random() * 22;
+      osc.frequency.setValueAtTime(f0, t0);
+      osc.frequency.exponentialRampToValueAtTime(42, t0 + 0.36);
+      const og = AC.createGain();
+      og.gain.setValueAtTime(0.0001, t0);
+      og.gain.exponentialRampToValueAtTime(0.34 * big, t0 + 0.016);
+      og.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.52);
+      osc.connect(og); og.connect(master);
+      osc.start(t0); osc.stop(t0 + 0.58);
+
+      // 따뜻한 노이즈 버스트
+      const n = AC.createBufferSource(); n.buffer = whiteBuf;
+      const nOff = Math.random() * Math.max(0, whiteBuf.duration - 0.7);
+      const nlp = AC.createBiquadFilter(); nlp.type = 'lowpass'; nlp.Q.value = 0.5;
+      nlp.frequency.setValueAtTime(1150, t0);
+      nlp.frequency.exponentialRampToValueAtTime(170, t0 + 0.38);
+      const ng = AC.createGain();
+      ng.gain.setValueAtTime(0.0001, t0);
+      ng.gain.exponentialRampToValueAtTime(0.19 * big, t0 + 0.022);
+      ng.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.40);
+      n.connect(nlp); nlp.connect(ng); ng.connect(master);
+      n.start(t0, nOff); n.stop(t0 + 0.46);
+
+      // 아주 여린 반짝임 크래클 (밴드패스 노이즈 + 빠른 트레몰로)
+      const c = AC.createBufferSource(); c.buffer = whiteBuf; c.loop = true;
+      const cbp = AC.createBiquadFilter(); cbp.type = 'bandpass';
+      cbp.frequency.value = 4300 + Math.random() * 1800; cbp.Q.value = 1.1;
+      const trem = AC.createGain(); trem.gain.value = 0.52;
+      const am = AC.createOscillator(); am.type = 'sine'; am.frequency.value = 26 + Math.random() * 16;
+      const amg = AC.createGain(); amg.gain.value = 0.46;
+      am.connect(amg); amg.connect(trem.gain);
+      const cg = AC.createGain();
+      cg.gain.setValueAtTime(0.0001, t0 + 0.03);
+      cg.gain.linearRampToValueAtTime(0.032 * big, t0 + 0.12);
+      cg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.82);
+      c.connect(cbp); cbp.connect(trem); trem.connect(cg); cg.connect(master);
+      c.start(t0 + 0.02, Math.random() * 1.2); am.start(t0 + 0.02);
+      c.stop(t0 + 0.9); am.stop(t0 + 0.9);
+    } catch (e) {}
+  }
+
+  // 4) 지브리풍 오르골/첼레스타 아르페지오 (Cmaj9 → Fmaj7 → G6 → Cmaj9)
+  function celesta(t, midi, vel, dur){
+    const f = 440 * Math.pow(2, (midi - 69) / 12);
+    const g = AC.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.068 * vel, t + 0.014);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+    const o1 = AC.createOscillator(); o1.type = 'sine'; o1.frequency.value = f;
+    const o2 = AC.createOscillator(); o2.type = 'triangle'; o2.frequency.value = f * 2.002;
+    const g2 = AC.createGain();
+    g2.gain.setValueAtTime(0.3, t); g2.gain.exponentialRampToValueAtTime(0.0001, t + dur * 0.45);
+    const o3 = AC.createOscillator(); o3.type = 'sine'; o3.frequency.value = f * 4.02;
+    const g3 = AC.createGain();
+    g3.gain.setValueAtTime(0.07, t); g3.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+
+    o1.connect(g); o2.connect(g2); g2.connect(g); o3.connect(g3); g3.connect(g);
+    g.connect(master);
+    o1.start(t); o2.start(t); o3.start(t);
+    o1.stop(t + dur + 0.05); o2.stop(t + dur + 0.05); o3.stop(t + dur + 0.05);
+  }
+
+  const MUSIC_STEP = 0.3, MUSIC_BAR = 3.0;
+  const MUSIC_BARS = [
+    [72, 76, 79, 83, 86, 79],   // Cmaj9: C5 E5 G5 B5 D6 G5
+    [65, 69, 72, 76, 81, 76],   // Fmaj7: F4 A4 C5 E5 A5 E5
+    [67, 71, 74, 76, 79, 83],   // G6:    G4 B4 D5 E5 G5 B5
+    [72, 76, 79, 83, 86, 88]    // Cmaj9: C5 E5 G5 B5 D6 E6
+  ];
+
+  function startMusicBox(){
+    if (!audioOn || musicState) return;
+    musicState = { bar: 0, nextAt: AC.currentTime + 0.25, timer: 0 };
+    const pump = () => {
+      if (!musicState) return;
+      try {
+        if (AC.state === 'suspended'){ const p = AC.resume(); if (p && p.catch) p.catch(() => {}); }
+        while (musicState.nextAt < AC.currentTime + 0.9){
+          const notes = MUSIC_BARS[musicState.bar % MUSIC_BARS.length];
+          for (let i = 0; i < notes.length; i++){
+            const vel = (i === 0 ? 0.9 : 0.78) + (i === notes.length - 1 ? 0.12 : 0) + R(-0.05, 0.05);
+            celesta(musicState.nextAt + i * MUSIC_STEP + (i === 1 ? 0.02 : 0), notes[i], vel, i === notes.length - 1 ? 3.0 : 2.4);
+          }
+          musicState.bar++;
+          musicState.nextAt += MUSIC_BAR;
+        }
+      } catch (e) {}
+    };
+    musicState.timer = setInterval(pump, 220);
+    pump();
+  }
+
+  // 5) 고양이 소리: 부드러운 필터드 미야옹 (사인 + 밴드패스 삼각파, 입모양 포먼트)
+  function meow(t0, dur, pts, vol, vowel){
+    const out = AC.createGain();
+    out.gain.setValueAtTime(0.0001, t0);
+    out.gain.linearRampToValueAtTime(vol, t0 + dur * 0.2);
+    out.gain.setValueAtTime(vol, t0 + dur * 0.6);
+    out.gain.exponentialRampToValueAtTime(0.0001, t0 + dur + 0.05);
+    out.connect(master);
+
+    // 5.4Hz의 아주 여린 떨림 → 유기적인 냥이 느낌
+    const vib = AC.createOscillator(); vib.type = 'sine'; vib.frequency.value = 5.4;
+    const vibG = AC.createGain(); vibG.gain.value = 7;
+    vib.connect(vibG);
+
+    // '야옹' 입모양을 닮은 밴드패스 포먼트
+    const bp = AC.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 1.35;
+    const v = vowel || [980, 1500, 760];
+    bp.frequency.setValueAtTime(v[0], t0);
+    bp.frequency.linearRampToValueAtTime(v[1], t0 + dur * 0.42);
+    bp.frequency.linearRampToValueAtTime(v[2], t0 + dur);
+    const bpG = AC.createGain(); bpG.gain.value = 3.2;
+
+    const tri = AC.createOscillator(); tri.type = 'triangle';
+    const sine = AC.createOscillator(); sine.type = 'sine';
+    [tri, sine].forEach(o => {
+      o.frequency.setValueAtTime(pts[0][0], t0);
+      for (let i = 1; i < pts.length; i++) o.frequency.exponentialRampToValueAtTime(pts[i][0], t0 + dur * pts[i][1]);
+      vibG.connect(o.frequency);
+    });
+    tri.connect(bp); bp.connect(bpG); bpG.connect(out);
+    const sG = AC.createGain(); sG.gain.value = 0.3;
+    sine.connect(sG); sG.connect(out);
+
+    tri.start(t0); sine.start(t0); vib.start(t0);
+    const end = t0 + dur + 0.12;
+    tri.stop(end); sine.stop(end); vib.stop(end);
+  }
+
+  function playMeow(kind){
+    if (!audioOn) return;
+    try {
+      const t0 = AC.currentTime + 0.02;
+      if (kind === 'jump'){
+        // 점프! 나비를 쫓아 뛰며 '야옹~' (520→820→640→440Hz, 0.48s)
+        meow(t0, 0.48, [[520, 0], [820, 0.3], [640, 0.62], [440, 1]], 0.34, [950, 1550, 700]);
+      } else {
+        // 새해 직후, 검냥이에게 다가가 부비부비 '냥~' (460→660→510Hz, 0.35s)
+        meow(t0, 0.35, [[460, 0], [660, 0.4], [510, 1]], 0.24, [820, 1250, 640]);
+      }
+    } catch (e) {}
+  }
+
+  // 26Hz 진폭변조 로우패스 그르릉 + 느린 숨쉬기 (평균 게인 ~0.03)
+  function startPurr(){
+    if (!audioOn || purrNodes) return;
+    const t = AC.currentTime;
+    const src = AC.createBufferSource(); src.buffer = oceanBuf; src.loop = true;
+    const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 140; lp.Q.value = 0.6;
+    const hp = AC.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 38;
+
+    const am = AC.createGain(); am.gain.value = 0.5;
+    const lfo = AC.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = 26;
+    const lfoG = AC.createGain(); lfoG.gain.value = 0.48;
+    lfo.connect(lfoG); lfoG.connect(am.gain);
+
+    const out = AC.createGain();
+    out.gain.setValueAtTime(0.0001, t);
+    out.gain.linearRampToValueAtTime(0.062, t + 1.2);
+    const breath = AC.createOscillator(); breath.type = 'sine'; breath.frequency.value = 0.23;
+    const breathG = AC.createGain();
+    breathG.gain.setValueAtTime(0.0001, t); breathG.gain.linearRampToValueAtTime(0.013, t + 2.2);
+    breath.connect(breathG); breathG.connect(out.gain);
+
+    src.connect(lp); lp.connect(hp); hp.connect(am); am.connect(out); out.connect(master);
+    src.start(t); lfo.start(t); breath.start(t);
+    purrNodes = { src, lfo, breath };
+  }
+
+  // 첫 터치/클릭에 오디오 잠금 해제 (iOS Safari · 카카오톡 인앱 대응)
+  function unlockAudio(){
+    if (audioOn || !AudioCtor) return;
+    if (!AC){
+      try { buildAudio(); } catch (e) { return; }
+    }
+    if (AC.state === 'suspended'){
+      try { const p = AC.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+    }
+    audioOn = true;
+    if (hintEl) hintEl.classList.add('off');
+    later(() => { if (hintEl) hintEl.hidden = true; }, 1500);
+    startAmbient();
+    if (celebrating) startMusicBox();
+    if (nuzzled){
+      if (!nuzzleMeowed){ nuzzleMeowed = true; playMeow('nuzzle'); }
+      startPurr();
+    }
+  }
+
   function setMsg(text, soft = false, isBig = false){
     if (!soft){
       msg.classList.toggle('big', isBig);
@@ -100,6 +399,7 @@
   function firework(bx, by, scale = 1){
     const pal = BURST_PALETTES[Math.floor(Math.random() * BURST_PALETTES.length)];
     blooms.push({ x: bx, y: by, r: 8 * U, maxR: 155 * U * scale, life: 1 });
+    playFirework(scale);
 
     // 바깥 큰 링
     const outer = Math.round(52 * scale);
@@ -147,6 +447,7 @@
   function celebrate(){
     if (done) return;
     done = true;
+    celebrating = true;
     lastExtraBurst = performance.now();
     document.body.classList.add('new');
     msg.classList.add('fade');
@@ -171,6 +472,7 @@
     // 파바방 여운 뒤 큰 문구 등장!
     later(() => {
       setMsg('happy new year~\n새해 복 많이 받아요', true, true);
+      startMusicBox();
       lanterns = [];
       for (let i = 0; i < 6; i++) spawnLantern(i * 0.7);
       for (let i = 0; i < 8; i++) fireflies.push(makeFirefly(true));
@@ -731,6 +1033,20 @@
       bfAlpha = Math.max(0.25, 0.95 - p * 0.65);
     }
 
+    // 고양이 소리: 점프 순간 한 번 '야옹~', 부비부비 시작할 때 한 번 '냥~' + 그르릉
+    if (greyMode === 'jump' && !jumpMeowed){
+      jumpMeowed = true;
+      playMeow('jump');
+    }
+    if (beingNuzzled && !nuzzled){
+      nuzzled = true;
+      if (audioOn){
+        nuzzleMeowed = true;
+        playMeow('nuzzle');
+        startPurr();
+      }
+    }
+
     drawLoungingBlackCat(blackCat, t, beingNuzzled);
     drawGreyCat(greyCat, t, greyMode, jumpY);
     drawButterfly(bfX, bfY, t, bfAlpha);
@@ -942,6 +1258,20 @@
   still ? draw(0) : requestAnimationFrame(loop);
   tick();
   setInterval(tick, 250);
+
+  // 첫 터치에 사운드 잠금 해제 (소리가 안 켜져도 카운트다운·애니메이션은 그대로 동작)
+  if (!AudioCtor){
+    if (hintEl) hintEl.style.display = 'none';
+  } else {
+    addEventListener('pointerdown', unlockAudio, { passive: true });
+    addEventListener('click', unlockAudio, { passive: true });
+    addEventListener('touchend', unlockAudio, { passive: true });
+    document.addEventListener('visibilitychange', () => {
+      if (audioOn && !document.hidden && AC && AC.state === 'suspended'){
+        try { const p = AC.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+      }
+    });
+  }
 })();
 </script>
 </body>
