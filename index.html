@@ -88,9 +88,9 @@
   let audioOn = false;      // 첫 터치 전까지는 음소거
   let master = null;
   let whiteBuf = null, oceanBuf = null;
-  let ambientNodes = null, purrNodes = null, musicState = null;
+  let ambientNodes = null, musicState = null;
   let celebrating = false;
-  let jumpMeowed = false, nuzzled = false, nuzzleMeowed = false;
+  let jumpChirped = false, nuzzled = false, nuzzleChimed = false;
 
   // 노이즈 버퍼(이음매 없이 루프). ocean = pink+brown 바다 소리, white = 폭죽용
   function makeNoiseBuffer(sec, kind){
@@ -149,23 +149,24 @@
     whiteBuf = makeNoiseBuffer(2.4, 'white');
   }
 
-  // 2) 밤바다 파도: 로우패스 노이즈 + 0.12Hz로 숨 쉬는 컷오프, 아주 여린 게인 ~0.045
+  // 2) 밤바다 파도: 폰 스피커에서도 들리는 따뜻한 서핑 밴드(하이패스 180Hz, 로우패스 420↔1350Hz)
+  //    컷오프는 0.13Hz로 느긋하게 숨 쉬고, 게인은 0.18(±0.08)로 밀려왔다 빠지는 파도처럼
   function startAmbient(){
     if (!audioOn || ambientNodes) return;
     const t = AC.currentTime;
     const src = AC.createBufferSource();
     src.buffer = oceanBuf; src.loop = true;
-    const hp = AC.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 55;
-    const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 360; lp.Q.value = 0.4;
+    const hp = AC.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 180;
+    const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 880; lp.Q.value = 0.4;
     const g = AC.createGain();
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(0.042, t + 3.2);
+    g.gain.linearRampToValueAtTime(0.18, t + 2.0);
 
-    const lfo = AC.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = 0.12;
+    const lfo = AC.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = 0.13;
     const lfoCut = AC.createGain();
-    lfoCut.gain.setValueAtTime(0.0001, t); lfoCut.gain.linearRampToValueAtTime(235, t + 4);
+    lfoCut.gain.setValueAtTime(0.0001, t); lfoCut.gain.linearRampToValueAtTime(460, t + 2.4);
     const lfoAmp = AC.createGain();
-    lfoAmp.gain.setValueAtTime(0.0001, t); lfoAmp.gain.linearRampToValueAtTime(0.014, t + 4);
+    lfoAmp.gain.setValueAtTime(0.0001, t); lfoAmp.gain.linearRampToValueAtTime(0.08, t + 2.4);
     lfo.connect(lfoCut); lfoCut.connect(lp.frequency);
     lfo.connect(lfoAmp); lfoAmp.connect(g.gain);
 
@@ -276,82 +277,67 @@
     pump();
   }
 
-  // 5) 고양이 소리: 부드러운 필터드 미야옹 (사인 + 밴드패스 삼각파, 입모양 포먼트)
-  function meow(t0, dur, pts, vol, vowel){
-    const out = AC.createGain();
-    out.gain.setValueAtTime(0.0001, t0);
-    out.gain.linearRampToValueAtTime(vol, t0 + dur * 0.2);
-    out.gain.setValueAtTime(vol, t0 + dur * 0.6);
-    out.gain.exponentialRampToValueAtTime(0.0001, t0 + dur + 0.05);
-    out.connect(master);
+  // 5) 고양이 소리: 로봇 같은 합성 야옹 대신 귀엽고 자연스러운 두 가지 작은 소리
+  //    - 점프: 첼레스타/피치카토 느낌의 도톰한 두 번 튕김(E5→A5, A5→C6)이 살짝 미끄러지며 위로 톡! (~0.18s)
+  //    - 부비부비: 부드러운 하프/벨의 두 음 짤랑(G5 → C6), 1.2초 잔향
+  function softPluck(t, f0, f1, glide, peak, decay){
+    const g = AC.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(peak, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
+    const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 3600; lp.Q.value = 0.4;
 
-    // 5.4Hz의 아주 여린 떨림 → 유기적인 냥이 느낌
-    const vib = AC.createOscillator(); vib.type = 'sine'; vib.frequency.value = 5.4;
-    const vibG = AC.createGain(); vibG.gain.value = 7;
-    vib.connect(vibG);
-
-    // '야옹' 입모양을 닮은 밴드패스 포먼트
-    const bp = AC.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 1.35;
-    const v = vowel || [980, 1500, 760];
-    bp.frequency.setValueAtTime(v[0], t0);
-    bp.frequency.linearRampToValueAtTime(v[1], t0 + dur * 0.42);
-    bp.frequency.linearRampToValueAtTime(v[2], t0 + dur);
-    const bpG = AC.createGain(); bpG.gain.value = 3.2;
-
-    const tri = AC.createOscillator(); tri.type = 'triangle';
-    const sine = AC.createOscillator(); sine.type = 'sine';
-    [tri, sine].forEach(o => {
-      o.frequency.setValueAtTime(pts[0][0], t0);
-      for (let i = 1; i < pts.length; i++) o.frequency.exponentialRampToValueAtTime(pts[i][0], t0 + dur * pts[i][1]);
-      vibG.connect(o.frequency);
+    const oS = AC.createOscillator(); oS.type = 'sine';
+    const oT = AC.createOscillator(); oT.type = 'triangle';
+    [oS, oT].forEach(o => {
+      o.frequency.setValueAtTime(f0, t);
+      o.frequency.exponentialRampToValueAtTime(f1, t + glide);
     });
-    tri.connect(bp); bp.connect(bpG); bpG.connect(out);
-    const sG = AC.createGain(); sG.gain.value = 0.3;
-    sine.connect(sG); sG.connect(out);
+    const gS = AC.createGain(); gS.gain.value = 0.66;
+    const gT = AC.createGain(); gT.gain.value = 0.34;
+    oS.connect(gS); gS.connect(g); oT.connect(gT); gT.connect(g);
+    g.connect(lp); lp.connect(master);
 
-    tri.start(t0); sine.start(t0); vib.start(t0);
-    const end = t0 + dur + 0.12;
-    tri.stop(end); sine.stop(end); vib.stop(end);
+    oS.start(t); oT.start(t);
+    oS.stop(t + decay + 0.06); oT.stop(t + decay + 0.06);
   }
 
-  function playMeow(kind){
+  function playHopChirp(){
     if (!audioOn) return;
     try {
       const t0 = AC.currentTime + 0.02;
-      if (kind === 'jump'){
-        // 점프! 나비를 쫓아 뛰며 '야옹~' (520→820→640→440Hz, 0.48s)
-        meow(t0, 0.48, [[520, 0], [820, 0.3], [640, 0.62], [440, 1]], 0.34, [950, 1550, 700]);
-      } else {
-        // 새해 직후, 검냥이에게 다가가 부비부비 '냥~' (460→660→510Hz, 0.35s)
-        meow(t0, 0.35, [[460, 0], [660, 0.4], [510, 1]], 0.24, [820, 1250, 640]);
-      }
+      softPluck(t0, 659.25, 880.0, 0.055, 0.12, 0.10);          // E5 → A5
+      softPluck(t0 + 0.068, 880.0, 1046.5, 0.06, 0.16, 0.115);  // A5 → C6
     } catch (e) {}
   }
 
-  // 26Hz 진폭변조 로우패스 그르릉 + 느린 숨쉬기 (평균 게인 ~0.03)
-  function startPurr(){
-    if (!audioOn || purrNodes) return;
-    const t = AC.currentTime;
-    const src = AC.createBufferSource(); src.buffer = oceanBuf; src.loop = true;
-    const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 140; lp.Q.value = 0.6;
-    const hp = AC.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 38;
+  function softBell(t, f, peak, decay){
+    const g = AC.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(peak, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
 
-    const am = AC.createGain(); am.gain.value = 0.5;
-    const lfo = AC.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = 26;
-    const lfoG = AC.createGain(); lfoG.gain.value = 0.48;
-    lfo.connect(lfoG); lfoG.connect(am.gain);
+    const o1 = AC.createOscillator(); o1.type = 'sine'; o1.frequency.value = f;
+    const o2 = AC.createOscillator(); o2.type = 'sine'; o2.frequency.value = f * 2;
+    const g1 = AC.createGain(); g1.gain.value = 0.86;
+    const g2 = AC.createGain();
+    g2.gain.setValueAtTime(0.14, t);
+    g2.gain.exponentialRampToValueAtTime(0.0001, t + decay * 0.4);
+    o1.connect(g1); g1.connect(g); o2.connect(g2); g2.connect(g);
+    const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 4200; lp.Q.value = 0.3;
+    g.connect(lp); lp.connect(master);
 
-    const out = AC.createGain();
-    out.gain.setValueAtTime(0.0001, t);
-    out.gain.linearRampToValueAtTime(0.062, t + 1.2);
-    const breath = AC.createOscillator(); breath.type = 'sine'; breath.frequency.value = 0.23;
-    const breathG = AC.createGain();
-    breathG.gain.setValueAtTime(0.0001, t); breathG.gain.linearRampToValueAtTime(0.013, t + 2.2);
-    breath.connect(breathG); breathG.connect(out.gain);
+    o1.start(t); o2.start(t);
+    o1.stop(t + decay + 0.06); o2.stop(t + decay + 0.06);
+  }
 
-    src.connect(lp); lp.connect(hp); hp.connect(am); am.connect(out); out.connect(master);
-    src.start(t); lfo.start(t); breath.start(t);
-    purrNodes = { src, lfo, breath };
+  function playNuzzleChime(){
+    if (!audioOn) return;
+    try {
+      const t0 = AC.currentTime + 0.02;
+      softBell(t0, 783.99, 0.12, 1.2);          // G5
+      softBell(t0 + 0.16, 1046.5, 0.10, 1.2);   // C6 (살짝 더 여리게)
+    } catch (e) {}
   }
 
   // 첫 터치/클릭에 오디오 잠금 해제 (iOS Safari · 카카오톡 인앱 대응)
@@ -369,8 +355,7 @@
     startAmbient();
     if (celebrating) startMusicBox();
     if (nuzzled){
-      if (!nuzzleMeowed){ nuzzleMeowed = true; playMeow('nuzzle'); }
-      startPurr();
+      if (!nuzzleChimed){ nuzzleChimed = true; playNuzzleChime(); }
     }
   }
 
@@ -1033,17 +1018,16 @@
       bfAlpha = Math.max(0.25, 0.95 - p * 0.65);
     }
 
-    // 고양이 소리: 점프 순간 한 번 '야옹~', 부비부비 시작할 때 한 번 '냥~' + 그르릉
-    if (greyMode === 'jump' && !jumpMeowed){
-      jumpMeowed = true;
-      playMeow('jump');
+    // 고양이 소리: 점프 순간 한 번 톡-톡 올라가는 작은 도약 소리, 부비부비 시작할 때 한 번 두 음 벨 소리
+    if (greyMode === 'jump' && !jumpChirped){
+      jumpChirped = true;
+      playHopChirp();
     }
     if (beingNuzzled && !nuzzled){
       nuzzled = true;
       if (audioOn){
-        nuzzleMeowed = true;
-        playMeow('nuzzle');
-        startPurr();
+        nuzzleChimed = true;
+        playNuzzleChime();
       }
     }
 
